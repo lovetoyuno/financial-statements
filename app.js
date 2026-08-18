@@ -3,13 +3,16 @@
 	var Core = window.WDCore,
 		Read = window.WDRead,
 		Write = window.WDWrite,
-		Demo = window.WDDemo
+		Demo = window.WDDemo,
+		Coa = window.WDCoa,
+		Paste = window.WDPaste
 	var LS = "wd-worksheet-v1"
 	var CATS = Core.CAT_LIST || [Core.CAT.ASSET, Core.CAT.LIAB, Core.CAT.EQUITY, Core.CAT.REV, Core.CAT.EXP, Core.CAT.NONE]
 	var BASES = [
 		["auto", "自动"],
 		["end", "期末余额"],
-		["cum", "本期累计发生额"],
+		["cum", "本年累计发生额"],
+		["per", "本期发生额"],
 		["open", "期初余额"],
 		["zero", "不取数(0)"],
 	]
@@ -32,7 +35,7 @@
 		accounts: [],
 		adjustments: [],
 		meta: { title: "", period: "", entity: "" },
-		options: { mode: "quarter", pres: "net" },
+		options: { mode: "quarter", pres: "net", reportType: "quarter" },
 		src: null,
 		calc: null,
 		flt: { q: "", onlyAdj: false, onlyFlag: false },
@@ -107,8 +110,10 @@
 		$("mTitle").value = ST.meta.title || ""
 		$("mPeriod").value = ST.meta.period || ""
 		$("mEntity").value = ST.meta.entity || ""
+		if (!ST.options.reportType) ST.options.reportType = "quarter"
 		$("selMode").value = ST.options.mode || "quarter"
 		$("selPres").value = ST.options.pres || "net"
+		applyReport()
 		$("impInfo").classList.remove("hide")
 		$("impText").innerHTML = "已从存档恢复：<b>" + esc(ST.src.name) + "</b>，共 " + ST.accounts.length + " 个科目、" + ST.adjustments.length + " 条调整。" + (o.savedAt ? "存档时间 " + esc(o.savedAt.replace("T", " ").slice(0, 16)) : "")
 		$("mapGrid").innerHTML = '<div class="muted small">存档不包含原始文件，列映射不可调；需要重新映射请重新导入原文件。</div>'
@@ -261,7 +266,17 @@
 			renderAll()
 			return
 		}
+		if (Coa) {
+			try {
+				Coa.register(ST.accounts)
+			} catch (e) {}
+		}
 		ST.calc = Core.compute({ accounts: ST.accounts, adjustments: ST.adjustments, options: ST.options })
+		/* 调整用到了底稿上没有的科目时，compute 会自动补行，这里回写，让表格、导出、存档都能看到 */
+		if (ST.calc && ST.calc.accounts && ST.calc.accounts.length !== ST.accounts.length) {
+			ST.accounts = ST.calc.accounts
+			syncAdjKeys()
+		}
 		renderAll()
 		save()
 	}
@@ -270,7 +285,7 @@
 		renderAccTable()
 		renderAdjList()
 		renderCheck()
-		$("expName").textContent = ST.accounts.length ? "文件名：" + Write.fileName({ meta: ST.meta }) : ""
+		$("expName").textContent = ST.accounts.length ? "文件名：" + Write.fileName({ meta: ST.meta, options: ST.options }) : ""
 	}
 	function renderDash() {
 		var c = ST.calc
@@ -294,7 +309,7 @@
 		$("kEqSub").textContent = "权益类 " + fmt(T.equity4) + " + 本期利润 " + fmt(T.profit)
 		$("kDiff").textContent = fmt(T.diff)
 		$("kDiffBox").className = "kpi " + (T.ok ? "ok" : "bad")
-		$("kDiffSub").textContent = T.ok ? "✓ 平衡，底稿没做错" : "✗ 不平衡，还有项没加进去"
+		$("kDiffSub").textContent = T.ok ? "✓ 平衡，底稿没做错" : "✗ 不平衡，还有项��加进去"
 		$("pAcc").textContent = ST.accounts.length + " 个科目"
 		var legs = 0
 		ST.adjustments.forEach(function (a) {
@@ -312,6 +327,22 @@
 			p.textContent = "无异常"
 			p.className = "pill g"
 		}
+	}
+	var REPORT_LABEL = { month: "月报", quarter: "季报（含半年报）", annual: "年报" }
+	var REPORT_HINT = {
+		month: "月报：损益类取【本期发生额】，科目选择只给到二级（搜关键字仍可调出全部明细）。",
+		quarter: "季报 / 半年报：损益类取【本年累计发生额】，科目选择默认一级二级（搜关键字仍可调出全部明细）。",
+		annual: "年报：损益类取【本年累计发生额】，科目选择默认展开全部明细科目，导出时也按明细列示。",
+	}
+	function applyReport() {
+		var rt = ST.options.reportType || "quarter"
+		if (!["month", "quarter", "annual"].indexOf) rt = "quarter"
+		if ($("selReport")) $("selReport").value = rt
+		if ($("reportHint")) $("reportHint").textContent = REPORT_HINT[rt] || ""
+		if ($("pReport")) $("pReport").textContent = REPORT_LABEL[rt] || "季报"
+		try {
+			document.body.setAttribute("data-report", rt)
+		} catch (e) {}
 	}
 	function dirBadge(d) {
 		if (d === "借") return '<span class="bg dr">借</span>'
@@ -348,7 +379,7 @@
 			var tr = mk("tr", (a.hasChildren ? "parent " : "") + (a.cat === Core.CAT.NONE ? "none" : ""))
 			var ind = a.level > 1 ? " ind" + Math.min(3, a.level - 1) : ""
 			var h = '<td class="code">' + esc(a.code) + "</td>"
-			h += '<td class="name' + ind + '">' + esc(a.name) + (a.hasChildren ? '<span class="tag">含下级</span>' : "") + "</td>"
+			h += '<td class="name' + ind + '">' + esc(a.name) + (a.hasChildren ? '<span class="tag">含下级</span>' : "") + (a.virtual ? '<span class="tag" title="底稿里没有这行，调整时自动新增，基数按 0">新增科目</span>' : "") + (a.isZero && !a.hasChildren && !a.virtual ? '<span class="tag" title="本期不发生、余额也为 0，仍保留列示">无发生</span>' : "") + "</td>"
 			h += "<td></td><td></td>"
 			h += '<td class="n' + (Core.num(a.openAmt) ? "" : " zero") + '">' + (Core.num(a.openAmt) ? dirBadge(a.openDir) + " " + fmt(a.openAmt) : "—") + "</td>"
 			h += '<td class="n' + (Core.num(a.dr) ? "" : " zero") + '">' + (Core.num(a.dr) ? fmt(a.dr) : "—") + "</td>"
@@ -479,22 +510,55 @@
 		var idx = -1,
 			hits = []
 		function draw(q) {
-			q = (q || "").trim().toLowerCase()
-			hits = ST.accounts
-				.filter(function (a) {
-					if (a.cat === Core.CAT.NONE) return false
-					if (!q) return true
-					return (a.code || "").toLowerCase().indexOf(q) >= 0 || (a.name || "").toLowerCase().indexOf(q) >= 0
-				})
-				.slice(0, 60)
+			q = (q || "").trim()
+			var ql = q.toLowerCase()
+			var annual = (ST.options.reportType || "quarter") === "annual"
+			var have = {}
+			var arr = []
+			/* 先列底稿里真存在的科目 */
+			ST.accounts.forEach(function (a) {
+				if (a.cat === Core.CAT.NONE) return
+				if (ql && (a.code || "").toLowerCase().indexOf(ql) < 0 && (a.name || "").toLowerCase().indexOf(ql) < 0) return
+				have[a.code] = true
+				arr.push({ code: a.code, name: a.name, label: a.name, cat: a.cat, acc: a, from: "底稿", hasChildren: a.hasChildren })
+			})
+			/* 再补科目大全：年报默认全明细，月/季报默认一级二级，一旦输入关键字则不限层级 */
+			if (Coa) {
+				try {
+					var extra = Coa.search(q, 90, q || annual ? {} : { maxLevel: 1 }) || []
+					extra.forEach(function (r) {
+						if (have[r.code]) return
+						have[r.code] = true
+						arr.push({
+							code: r.code,
+							name: r.name,
+							label: Coa.pathOf(r.code) || r.name,
+							cat: Core.autoCategory(r.code, r.name),
+							acc: null,
+							from: r.custom ? "新增科目" : "科目大全",
+							hasChildren: false,
+						})
+					})
+				} catch (e) {}
+			}
+			hits = arr.slice(0, 90)
 			list.innerHTML = ""
 			if (!hits.length) {
-				list.innerHTML = '<div class="muted" style="padding:8px 9px">没找到科目</div>'
+				list.innerHTML = '<div class="muted" style="padding:8px 9px">没找到科目，换个关键字试试（能搜编号、全名、简称）</div>'
 				return
 			}
 			hits.forEach(function (a, i) {
 				var d = mk("div", i === idx ? "sel" : "")
-				d.innerHTML = '<span class="cd">' + esc(a.code) + "</span><span>" + esc(a.name) + "</span><em>" + esc(a.cat) + (a.hasChildren ? " · 含下级" : "") + "</em>"
+				d.innerHTML =
+					'<span class="cd">' +
+					esc(a.code) +
+					"</span><span>" +
+					esc(a.label) +
+					"</span><em>" +
+					esc(a.cat) +
+					(a.hasChildren ? " · 含下级" : "") +
+					(a.from !== "底稿" ? " · " + a.from : "") +
+					"</em>"
 				d.onmousedown = function (ev) {
 					ev.preventDefault()
 					choose(a)
@@ -503,11 +567,12 @@
 			})
 		}
 		function choose(a) {
-			leg.key = a.key
+			leg.key = a.acc ? a.acc.key : null
 			leg.code = a.code
 			leg.name = a.name
-			inp.value = a.code + "  " + a.name
-			inp.className = ""
+			inp.value = a.code + "  " + (a.label || a.name)
+			inp.className = a.acc ? "" : "warn"
+			inp.title = a.acc ? "" : "底稿里没有这行，计算和导出时会自动新增一行���基数 0）"
 			box.classList.remove("open")
 			onPick()
 		}
@@ -529,8 +594,19 @@
 				ST.accounts.forEach(function (x) {
 					if (x.key === leg.key) a = x
 				})
-				inp.value = a ? a.code + "  " + a.name : inp.value
-				inp.className = a ? "" : "err"
+				if (a) {
+					inp.value = a.code + "  " + a.name
+					inp.className = ""
+					return
+				}
+				var rec = leg.code && Coa ? Coa.byCode(leg.code) : null
+				if (rec) {
+					inp.value = leg.code + "  " + (Coa.pathOf(leg.code) || rec.name)
+					inp.className = "warn"
+					inp.title = "底稿里没有这行，计算和导出时会自动新增一行（基数 0）"
+				} else {
+					inp.className = leg.code ? "warn" : "err"
+				}
 			}, 120)
 		}
 		inp.onkeydown = function (ev) {
@@ -560,8 +636,9 @@
 		var adj = { id: uid(), title: (tpl && tpl.title) || "未命名调整", note: (tpl && tpl.note) || "", lines: [] }
 		if (tpl && tpl.lines) {
 			tpl.lines.forEach(function (l) {
-				var a = Core.findAccount(ST.accounts, l.acc)
-				adj.lines.push({ key: a ? a.key : null, code: a ? a.code : "", dir: l.dir, amount: "", memo: l.memo || "" })
+				var a = l.code ? Core.findAccount(ST.accounts, l.code) : null
+				if (!a && l.acc) a = Core.findAccount(ST.accounts, l.acc)
+				adj.lines.push({ key: a ? a.key : null, code: a ? a.code : l.code || "", name: l.name || "", dir: l.dir, amount: "", memo: l.memo || "" })
 			})
 		} else {
 			adj.lines.push(newLeg("借"), newLeg("贷"))
@@ -735,21 +812,187 @@
 		$("adjStat").textContent = ST.adjustments.length ? ST.adjustments.length + " 条调整、" + legN + " 行分录，其中 " + okN + " 条借贷平衡" : ""
 	}
 
-	/* ---------------- 常用模板 ---------------- */
-	var TPL = [
-		{ title: "补提暂估合同成本", note: "暂估数需要减去后面已计入「合同成本」的数", lines: [{ acc: "合同成本", dir: "借", memo: "暂估工程量" }, { acc: "应付账款", dir: "贷", memo: "暂估应付" }] },
-		{ title: "计提企业所得税", note: "季度预缴口径", lines: [{ acc: "所得税费用", dir: "借", memo: "季度所得税" }, { acc: "应交税费", dir: "贷", memo: "应交企业所得税" }] },
-		{ title: "确认批复收入", note: "根据已批复工程量确认收入", lines: [{ acc: "合同结算", dir: "借", memo: "批复工程量" }, { acc: "主营业务收入", dir: "贷", memo: "确认收入" }] },
-		{ title: "结转主营业务成本", note: "与批复收入配比结转", lines: [{ acc: "主营业务成本", dir: "借", memo: "结转成本" }, { acc: "结转", dir: "贷", memo: "合同成本结转" }] },
-		{ title: "列报批复工程量（列转）", note: "未生成列转凭证的补录", lines: [{ acc: "应收账款", dir: "借", memo: "已报验工程量" }, { acc: "价款结算", dir: "贷", memo: "价款结算" }] },
-		{ title: "分配应付职工薪酬", note: "应付职工薪酬若为借方余额，需将二级科目借方数相加后分配", lines: [{ acc: "合同成本", dir: "借", memo: "分配人工费" }, { acc: "应付职工薪酬", dir: "贷", memo: "冲平借方余额" }] },
-		{ title: "计提安全生产费", note: "按产值计提专项储备", lines: [{ acc: "合同成本", dir: "借", memo: "计提安全生产费" }, { acc: "专项储备", dir: "贷", memo: "提取" }] },
-		{ title: "计提本季度折旧", note: "固定资产 / 临设摊销", lines: [{ acc: "合同成本", dir: "借", memo: "7-9 月折旧" }, { acc: "其他应付款", dir: "贷", memo: "折旧" }] },
-		{ title: "银行利息 / 手续费", note: "银行对账单未入账部分", lines: [{ acc: "银行存款", dir: "借", memo: "存款利息" }, { acc: "财务费用", dir: "贷", memo: "利息收入" }] },
-		{ title: "备用金收回 / 报销", note: "其他应收款清理", lines: [{ acc: "银行存款", dir: "借", memo: "收回备用金" }, { acc: "其他应收款", dir: "贷", memo: "冲平借款" }] },
-		{ title: "递延所得税", note: "暂时性差异", lines: [{ acc: "所得税费用", dir: "借", memo: "递延所得税" }, { acc: "递延所得税负债", dir: "贷", memo: "确认负债" }] },
-		{ title: "空白调整（自己填）", note: "", lines: [{ acc: "", dir: "借", memo: "" }, { acc: "", dir: "贷", memo: "" }] },
-	]
+	/* ---------------- 粘贴批量录入 ---------------- */
+	var PASTE_SAMPLE = "合同成本 14,464,422.35  补暂估\n应付账款 14,464,422.35\n\n合同成本  研发费用暂���入成本\n研发费用 -\n\n合同成本 902,129.85  计提安全生产费\n专项储备 902,129.85\n\n合同成本 787,849.22  分配薪酬\n应付职工薪酬 787,849.22\n\n应收账款-工程款-进度款 60,141,990.00  列批复工程量\n合同结算-价款结算 60,141,990.00\n\n主营业务成本-建造合同成本-自营及外部总分包成本 51,940,128.35  确认收入、成本\n合同履约成本-工程施工-结转 51,940,128.35\n合同结算-收入结转-主营业务收入结转 60,141,990.00\n主营业务收入-建造合同收入-内部总分包收入 9,021,298.50\n主营业务收入-建造合同收入-外部收入-高新收入 51,120,691.50\n\n管理费用-上级管理费  列上缴管理费\n内部往来-日常往来-一般往来 -\n\n长期应付款-折现额  计提长期应付款折现\n财务费用-贴现息-应付款项折现 -\n\n其他应付款-代扣代缴个人款-养老保险金-补充养老保险（年金）  国内三分部列收个人年金\n其他应付款-单位往来款-内部资金占用 -\n\n其他应付款-代扣代缴个人款-住房公积金-基本住房公积金  列住房公积金转国内三分部\n其他应付款-单位往来款-内部资金占用 -\n\n所得税费用-当期所得税费用  计提企业所得税\n应交税费-应交企业所得税-境内所得税 -\n\n待转销项税额  列转增值税进项、销项\n应交增值税 -\n\n税金及附加  计提印花税\n应交税费 -\n\n银行存款 10.28  收取银行存款利息\n财务费用 10.28\n\n财务费用 500.00  农行保证金账户维护费\n财务费用 357.00\n银行存款 857.00\n\n合同成本 20,744.97  7-9月折旧费\n其他应付款-单位往来款-内部资金占用 20,744.97\n\n其他应付款-代扣代缴个人款 120,931.63  个人社保\n应付职工薪酬 254,840.58  单位社保\n其他应付款-单位往来款-内部资金占用 375,772.21\n\n其他应付款-代扣代缴个人款 10,998.11  局个人社保\n应付职工薪酬 22,799.41  局单位社保\n其他应付款-单位往来款-内部资金占用 33,797.52\n\n合同成本-人工费 277,639.99\n应付职工薪酬 254,840.58  单位社保\n应付职工薪酬 22,799.41  局单位社保\n\n银行存款 30,000.00  备用金\n其他应收款 30,000.00\n\n长期应付款-折现额 183211.41  计提长期应付款折现\n财务费用-贴现息-应付款项折现 183211.41\n\n所得税费用-递延所得税负债 27481.71\n递延所得税负债-折现额 27481.71\n\n专项储备 1223.31  安全防护材料报耗\n低值易耗品 1223.31\n\n所得税费用 700120.64  本期应交企业所得税\n应交税费-应交企业所得税-境内所得税 700120.64\n\n应付职工薪酬 112195.6\n其他应付款 112195.6\n"
+	var pasteRes = null
+	function pasteOpts() {
+		return { accounts: ST.accounts }
+	}
+	function doParse(quiet) {
+		var el = $("pasteText")
+		var txt = el ? el.value || "" : ""
+		if (!txt.trim()) {
+			pasteRes = null
+			renderPaste()
+			if (!quiet) toast("请先把调整内容粘贴到框里", true)
+			return
+		}
+		if (!Paste) {
+			toast("粘贴解析模块未加载（lib-paste.js）", true)
+			return
+		}
+		try {
+			pasteRes = Paste.parse(txt, pasteOpts())
+		} catch (e) {
+			pasteRes = null
+			toast("解析失败：" + (e && e.message ? e.message : e), true)
+		}
+		renderPaste()
+	}
+	function renderPaste() {
+		var box = $("pastePrev"),
+			st = $("pasteStat"),
+			btn = $("btnPasteImport")
+		if (!box) return
+		box.innerHTML = ""
+		if (!pasteRes) {
+			if (st) st.innerHTML = ""
+			if (btn) btn.disabled = true
+			return
+		}
+		var s = pasteRes.stats
+		var errs = pasteRes.issues.filter(function (i) {
+			return i.level === "error"
+		})
+		if (st)
+			st.innerHTML =
+				"识别出 <b>" +
+				s.groups +
+				"</b> 条调整、" +
+				s.lines +
+				" 行分录，其中 <b>" +
+				s.balanced +
+				"</b> 条借贷平衡" +
+				(errs.length ? '；<span class="bg r">' + errs.length + " 处要你确认</span>" : '；<span class="bg g">全部通过</span>') +
+				(s.newAccounts ? "；" + s.newAccounts + " 个明细科目自动新增" : "") +
+				(pasteRes.auto ? '<br><span class="bg y">原文没有空行，已自动按借贷配平切分，请重点核对每条的边界</span>' : "")
+		pasteRes.groups.forEach(function (g) {
+			var c = mk("div", "adj" + (g.balanced && !g.unresolved ? "" : " bad"))
+			var h = '<div class="hd"><span class="no">' + g.no + "</span><b>" + esc(g.title || "未命名") + "</b>"
+			h +=
+				'<span class="sum">借 ' +
+				fmt(g.sumDr) +
+				" / 贷 " +
+				fmt(g.sumCr) +
+				(g.balanced ? ' <span class="bg g">平</span>' : ' <span class="bg r">差 ' + fmt(g.diff) + "</span>") +
+				"</span></div>"
+			h += '<div class="legs">'
+			g.lines.forEach(function (l) {
+				var bad = !l.code
+				h += '<div class="pline' + (bad ? " err" : "") + '">' + dirBadge(l.dir)
+				h += ' <span class="code">' + esc(l.code || "?") + "</span>"
+				h += "<span>" + esc(l.path || l.name || l.srcText || "") + "</span>"
+				if (l.isNewAcc) h += '<span class="tag">新增明细</span>'
+				if (bad) h += '<span class="bg r">没认出科目，导入后请在卡片里手动选</span>'
+				h += '<span class="n mono">' + (Core.num(l.amount) ? fmt(l.amount) : "—") + "</span>"
+				h += '<span class="small muted mm">' + esc(l.memo || "") + "</span>"
+				h += "</div>"
+			})
+			h += "</div>"
+			c.innerHTML = h
+			box.appendChild(c)
+		})
+		if (errs.length) {
+			var d = mk("div", "issues")
+			errs.slice(0, 15).forEach(function (i) {
+				d.appendChild(mk("div", "iss error", esc(i.text)))
+			})
+			box.appendChild(d)
+		}
+		if (btn) btn.disabled = false
+	}
+	function importPaste() {
+		if (!pasteRes) {
+			doParse()
+			if (!pasteRes) return
+		}
+		if (!ST.accounts.length) {
+			toast("先导入底稿，再导入调整", true)
+			return
+		}
+		var errs = pasteRes.issues.filter(function (i) {
+			return i.level === "error"
+		}).length
+		if (errs && !confirm("还有 " + errs + " 处要确认（科目没认出来或借贷不相等），仍然导入吗？\n导入后可以在下面的卡片里逐条修改。")) return
+		var add = JSON.parse(JSON.stringify(pasteRes.adjustments))
+		var n = add.length
+		ST.adjustments = ST.adjustments.concat(add)
+		syncAdjKeys()
+		recompute()
+		var el = $("pasteText")
+		if (el) el.value = ""
+		pasteRes = null
+		renderPaste()
+		toast("已导入 " + n + " 条调整，摘要已自动生成")
+		setTimeout(function () {
+			var box = $("adjList")
+			if (box && box.lastChild && box.lastChild.scrollIntoView) box.lastChild.scrollIntoView({ block: "center", behavior: "smooth" })
+		}, 60)
+	}
+	function legsForMemo(adj) {
+		var byKey = {}
+		ST.accounts.forEach(function (a) {
+			byKey[a.key] = a
+		})
+		return (adj.lines || []).map(function (l) {
+			var a = byKey[l.key]
+			return { code: l.code || (a ? a.code : ""), name: l.name || (a ? a.name : ""), dir: l.dir, amount: Core.num(l.amount), memo: l.memo || "" }
+		})
+	}
+	function genMemos() {
+		if (!Paste || !ST.adjustments.length) {
+			toast("还没有调整需要生成摘要", true)
+			return
+		}
+		var n = 0
+		ST.adjustments.forEach(function (adj) {
+			var lines = legsForMemo(adj)
+			var gen = ""
+			try {
+				gen = Paste.autoMemo(lines) || ""
+			} catch (e) {}
+			if (!gen) return
+			if (!adj.title || adj.title === "未命名调整" || adj.title === "未命名") {
+				adj.title = gen
+				n++
+			}
+			;(adj.lines || []).forEach(function (l) {
+				if (!String(l.memo || "").trim()) {
+					l.memo = gen
+					n++
+				}
+			})
+		})
+		recompute()
+		toast(n ? "已自动生成 " + n + " 处摘要" : "摘要都填好了，不用生成")
+	}
+	function loadPasteSample() {
+		var el = $("pasteText")
+		if (!el) return
+		el.value = PASTE_SAMPLE
+		doParse()
+		toast("已填入 25 条常用调整样例，可直接改金额")
+	}
+
+	/* ---------------- 常用模板（由样例文本自动生成） ---------------- */
+	var TPL = [{ title: "空白调整（自己填）", note: "", lines: [{ acc: "", dir: "借", memo: "" }, { acc: "", dir: "贷", memo: "" }] }]
+	function buildTpl() {
+		if (!Paste) return
+		try {
+			var r = Paste.parse(PASTE_SAMPLE, pasteOpts())
+			var out = []
+			r.groups.forEach(function (g) {
+				out.push({
+					title: g.title || "调整",
+					note: "常用模板，金额留空自己填",
+					lines: g.lines.map(function (l) {
+						return { acc: l.code || l.name, code: l.code, name: l.name, dir: l.dir, memo: l.memo || "" }
+					}),
+				})
+			})
+			if (out.length) TPL = out.concat([{ title: "空白调整（自己填）", note: "", lines: [{ acc: "", dir: "借", memo: "" }, { acc: "", dir: "贷", memo: "" }] }])
+		} catch (e) {}
+	}
 	function fillTpl() {
 		var s = $("selTpl")
 		s.innerHTML = '<option value="">从常用模板新增…</option>'
@@ -923,6 +1166,36 @@
 			ST.options.pres = $("selPres").value
 			recompute()
 		}
+		if ($("selReport"))
+			$("selReport").onchange = function () {
+				ST.options.reportType = $("selReport").value
+				applyReport()
+				if (ST.accounts.length) recompute()
+				else save()
+				toast("已切为" + (REPORT_LABEL[ST.options.reportType] || "季报"))
+			}
+		if ($("btnPasteParse"))
+			$("btnPasteParse").onclick = function () {
+				doParse()
+			}
+		if ($("btnPasteImport")) $("btnPasteImport").onclick = importPaste
+		if ($("btnPasteSample")) $("btnPasteSample").onclick = loadPasteSample
+		if ($("btnPasteClear"))
+			$("btnPasteClear").onclick = function () {
+				$("pasteText").value = ""
+				pasteRes = null
+				renderPaste()
+			}
+		if ($("btnGenMemo")) $("btnGenMemo").onclick = genMemos
+		if ($("pasteText")) {
+			var pt
+			$("pasteText").oninput = function () {
+				clearTimeout(pt)
+				pt = setTimeout(function () {
+					doParse(true)
+				}, 500)
+			}
+		}
 		var t
 		$("accSearch").oninput = function () {
 			clearTimeout(t)
@@ -971,9 +1244,17 @@
 			alert("脚本未完整加载，请确认 lib-read.js / lib-core.js / lib-write.js / lib-demo.js 与 index.html 在同一目录。")
 			return
 		}
+		if (Coa) {
+			try {
+				Coa.ensure()
+			} catch (e) {}
+		}
+		buildTpl()
 		fillTpl()
 		bind()
+		applyReport()
 		renderAll()
+		renderPaste()
 		try {
 			var raw = localStorage.getItem(LS)
 			if (raw) restore(JSON.parse(raw), true)

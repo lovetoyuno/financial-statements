@@ -384,6 +384,7 @@
 		"<Application>季报底稿调整工具</Application></Properties>"
 
 	/* ---------- Sheet1：季报底稿 ---------- */
+	var RT_LABEL = { month: "月报", quarter: "季报", annual: "年报" }
 	var COLS1 = [12, 20, 7, 16, 16, 16, 7, 16, 17, 9, 15, 6, 46, 40, 2.5, 26, 20, 8, 10, 18]
 	function buildSheet1(model, calc, core) {
 		var CAT = core.CAT,
@@ -524,7 +525,9 @@
 			})
 			if (a.hasChildren) det.unshift("本行 = 下级明细合计（自动汇总）")
 			c.push(S_(12, S.wrap, det.join("\n")))
-			var fl = r.flags || []
+			var fl = (r.flags || []).slice()
+			if (a.virtual) fl.unshift("新增科目：导入的底稿里没有这一行，基数按 0 处理" + (a.virtualParent ? "，归属「" + a.virtualParent + "」" : ""))
+			else if (a.isZero && !a.hasChildren) fl.push("本期无发生、余额也为 0（保留列示）")
 			c.push(S_(13, fl.length ? S.warn : S.smallB, fl.join("\n")))
 			c.push(S_(17, S.ctrB, r.baseDir), S_(18, S.smallC, r.effCat || a.cat))
 			if (r.effCat === CAT.NONE) c.push(B_(19, S.num))
@@ -807,7 +810,9 @@
 			["易错点 2", "余额方向与常规相反", "工具不会把方向摆正，而是保持导出时的方向：本行为借方余额就「加借减贷」，为贷方余额就「加贷减借」，R 列会标出每行实际使用的计算方向，N 列会对方向反向的科目单独提醒。"],
 			["延伸检查", "方向翻转", "如果某行按本身方向计算后变成负数（比如贷方余额被冲到借方），N 列会提示「方向反转」，请确认是真实变向还是金额录反了。"],
 			["延伸检查", "父子科目重复", "汇总只取明细科目＋记在父级的直接调整，不会把父级和下级重复计入；父级余额与下级合计不一致时会在上方列出警告。"],
-			["延伸检查", "损益类取数", "季报口径下损益类取本期累计发生额，同时本年利润、利润分配只能取期初数，否则会把已结转的利润重复算一次。"],
+			["延伸检查", "损益类取数", "月报取本期发生额，季报 / 半年报 / 年报取本年累计发生额；两种口径下本年利润、利润分配都只取期初数，否则会把已结转的利润重复算一次。"],
+			["延伸检查", "行数不固定", "导入时自动识别表头与数据区：科目多几行少几行、旧科目停用、本期不发生且余额为 0，都不影响计算；调整用到底稿上没有的科目时，自动新增一行（基数 0）并在 N 列标注；如果漏了整行，导入自校验会直接报「期末余额本身不平」。"],
+			["延伸检查", "报表上才有的四个科目", "其他流动资产（1990）、其他非流动资产（1991）、其他流动负债（2990）、其他非流动负债（2991）余额表上没有但报表需要填，已内置在科目选择里，可直接对它们做调整。"],
 		]
 		rows.push({ r: r, ht: 20, cells: [S_(0, S.head, "类别"), S_(1, S.head, "事项"), S_(2, S.head, "说明"), S_(3, S.head, "")] })
 		merges.push("C" + r + ":D" + r)
@@ -830,7 +835,8 @@
 		})
 		calc.adjTotalDr = core.R2(dr)
 		calc.adjTotalCr = core.R2(cr)
-		var names = ["季报底稿", "调整分录", "平衡校验", "校验提醒"]
+		var rtn = RT_LABEL[(model.options && model.options.reportType) || calc.reportType || "quarter"] || "季报"
+		var names = [rtn + "底稿", "调整分录", "平衡校验", "校验提醒"]
 		var s1 = buildSheet1(model, calc, core),
 			s2 = buildSheet2(model, calc, core),
 			s3 = buildSheet3(model, calc, core),
@@ -854,7 +860,8 @@
 		var m = model.meta || {},
 			p = (m.period || "").replace(/[^0-9]/g, "").slice(0, 6)
 		var e = (m.entity || "").replace(/[\\/:*?"<>|\s]/g, "").slice(0, 18)
-		return "季报底稿" + (p ? "_" + p : "") + (e ? "_" + e : "") + ".xlsx"
+		var lab = RT_LABEL[(model.options && model.options.reportType) || "quarter"] || "季报"
+		return lab + "底稿" + (p ? "_" + p : "") + (e ? "_" + e : "") + ".xlsx"
 	}
 
 	var API = { buildXlsx: buildXlsx, fileName: fileName, makeZip: makeZip, sheetXml: sheetXml, stylesXml: stylesXml, S: S }
