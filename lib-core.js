@@ -129,6 +129,10 @@
 			openCr: -1,
 			dr: -1,
 			cr: -1,
+			cumDr: -1,
+			cumCr: -1,
+			perDr: -1,
+			perCr: -1,
 			endDir: -1,
 			endAmt: -1,
 			endDr: -1,
@@ -166,17 +170,27 @@
 				else if (hasDr && map.endDr < 0) map.endDr = c5
 				else if (hasCr && map.endCr < 0) map.endCr = c5
 			} else if (isPeriod(t5)) {
+				/* 区分「本期发生」与「累计发生」：月报用本期，季/年报用累计 */
 				var pref = /本年|累计/.test(t5) ? 2 : 1
+				cumPref = cumPref
 				if (hasDr) {
-					if (map.dr < 0 || pref > cumPref) {
-						map.dr = c5
-						cumPref = pref
-					}
+					if (pref === 2) {
+						if (map.cumDr < 0) map.cumDr = c5
+					} else if (map.perDr < 0) map.perDr = c5
 				} else if (hasCr) {
-					if (map.cr < 0 || pref >= cumPref) map.cr = c5
+					if (pref === 2) {
+						if (map.cumCr < 0) map.cumCr = c5
+					} else if (map.perCr < 0) map.perCr = c5
 				}
 			}
 		}
+		map.dr = map.cumDr >= 0 ? map.cumDr : map.perDr
+		map.cr = map.cumCr >= 0 ? map.cumCr : map.perCr
+		if (map.perDr < 0) map.perDr = map.dr
+		if (map.perCr < 0) map.perCr = map.cr
+		/* 有些导出表根本没有余额列，需要用「期初 ± 本期」推导 */
+		var hasEnd =
+			map.endDir >= 0 || map.endAmt >= 0 || map.endDr >= 0 || map.endCr >= 0
 		if (map.name < 0 && map.code >= 0) map.name = map.code + 1
 
 		// 数据行起止
@@ -208,7 +222,7 @@
 			else if (!meta.period && /\d{4}|年|月|--|~|至/.test(line)) meta.period = line
 			else if (!meta.entity) meta.entity = line
 		}
-		return { headerRow: headerRow, twoRow: twoRow, dataStart: dataStart, dataEnd: dataEnd, cols: map, titles: titles, width: width, meta: meta }
+		return { headerRow: headerRow, twoRow: twoRow, dataStart: dataStart, dataEnd: dataEnd, cols: map, titles: titles, width: width, meta: meta, hasEnd: hasEnd, derivedEnd: !hasEnd }
 	}
 
 	/* ---------------- 科目属性自动判定 ---------------- */
@@ -266,15 +280,28 @@
 				openDir = od !== 0 ? "借" : oc !== 0 ? "贷" : "平"
 				openAmt = od !== 0 ? od : oc
 			}
-			var endDir, endAmt
+			var curDr = m.dr >= 0 ? num(row[m.dr]) : 0
+			var curCr = m.cr >= 0 ? num(row[m.cr]) : 0
+			var perDr = m.perDr >= 0 ? num(row[m.perDr]) : curDr
+			var perCr = m.perCr >= 0 ? num(row[m.perCr]) : curCr
+			var endDir,
+				endAmt,
+				endDerived = false
 			if (m.endDir >= 0) {
 				endDir = normDir(row[m.endDir])
 				endAmt = num(row[m.endAmt])
-			} else {
+			} else if (m.endDr >= 0 || m.endCr >= 0) {
 				var ed = num(row[m.endDr]),
 					ec = num(row[m.endCr])
 				endDir = ed !== 0 ? "借" : ec !== 0 ? "贷" : "平"
 				endAmt = ed !== 0 ? ed : ec
+			} else {
+				/* 导出表没有余额列：期末 = 期初 ± 本期发生（保持方向不变） */
+				var so = (openDir === "贷" ? -1 : 1) * openAmt
+				var se = R2(so + curDr - curCr)
+				endDerived = true
+				endDir = Math.abs(se) < 0.005 ? "平" : se > 0 ? "借" : "贷"
+				endAmt = Math.abs(se)
 			}
 			var isTotal = /^(合计|总计|小计)$/.test(code) || /^(合计|总计|小计)$/.test(name) || (!/\d/.test(code) && /合计/.test(code + name))
 			var cat = isTotal ? CAT.NONE : autoCategory(code, name)
@@ -285,10 +312,19 @@
 				name: name,
 				openDir: openDir,
 				openAmt: openAmt,
-				dr: num(row[m.dr]),
-				cr: num(row[m.cr]),
+				dr: curDr,
+				cr: curCr,
+				perDr: perDr,
+				perCr: perCr,
 				endDir: endDir,
 				endAmt: endAmt,
+				endDerived: endDerived,
+				isZero:
+					!isTotal &&
+					Math.abs(openAmt) < 0.005 &&
+					Math.abs(curDr) < 0.005 &&
+					Math.abs(curCr) < 0.005 &&
+					Math.abs(endAmt) < 0.005,
 				cat: cat,
 				catAuto: cat,
 				basis: "auto",
@@ -342,11 +378,16 @@
 	}
 
 	/* ---------------- 取数口径 ---------------- */
-	function baseOf(a, mode) {
+	function baseOf(a, mode, rt) {
 		var nat = naturalDir(a.cat === CAT.NONE ? CAT.ASSET : a.cat)
-		var basis = a.basis && a.basis !== "auto" ? a.basis : autoBasis(a, mode)
+		var basis = a.basis && a.basis !== "auto" ? a.basis : autoBasis(a, mode, rt)
 		if (basis === "cum") {
 			return { dir: nat, amt: nat === "借" ? a.dr : a.cr, basis: "cum" }
+		}
+		if (basis === "per") {
+			var pd = a.perDr === undefined ? a.dr : a.perDr
+			var pc = a.perCr === undefined ? a.cr : a.perCr
+			return { dir: nat, amt: nat === "借" ? pd : pc, basis: "per" }
 		}
 		if (basis === "open") {
 			return { dir: a.openDir === "平" ? nat : a.openDir, amt: a.openAmt, basis: "open" }
@@ -354,14 +395,16 @@
 		if (basis === "zero") return { dir: nat, amt: 0, basis: "zero" }
 		return { dir: a.endDir === "平" ? nat : a.endDir, amt: a.endAmt, basis: "end" }
 	}
-	function autoBasis(a, mode) {
+	function autoBasis(a, mode, rt) {
+		var r = rt || "quarter"
 		if (mode === "quarter") {
-			if (a.cat === CAT.REV || a.cat === CAT.EXP) return "cum"
+			if (a.cat === CAT.REV || a.cat === CAT.EXP)
+				return r === "month" ? "per" : "cum"
 			if (a.cat === CAT.EQUITY && a.profitClose) return "open"
 		}
 		return "end"
 	}
-	var BASIS_LABEL = { end: "期末余额", cum: "本期累计发生额", open: "期初余额", zero: "不取数(0)" }
+	var BASIS_LABEL = { end: "期末余额", cum: "本年累计发生额", per: "本期发生额", open: "期初余额", zero: "不取数(0)" }
 
 	/* ---------------- 核心计算 ---------------- */
 	function compute(model) {
@@ -371,17 +414,92 @@
 		var pres = opts.pres || (opts.netByParent ? "net" : opts.reclass === false ? "raw" : "net")
 		var reclass = pres !== "raw"
 		var netByParent = pres === "net"
-		var accounts = model.accounts || []
+		/* 报表类型：month 月报 | quarter 季报（含半年报）| annual 年报（需明细）*/
+		var rt = opts.reportType || "quarter"
+		if (["month", "quarter", "annual"].indexOf(rt) < 0) rt = "quarter"
+		var accounts = (model.accounts || []).slice()
 		var adjustments = model.adjustments || []
-		var keyMap = {}
+		var keyMap = {},
+			byCode = {}
 		accounts.forEach(function (a) {
 			keyMap[a.key] = a
+			if (a.code && byCode[a.code] === undefined) byCode[a.code] = a
 		})
 
 		// 1) 汇总调整
 		var byKey = {},
 			issues = [],
-			adjInfo = []
+			adjInfo = [],
+			virtuals = []
+		/* 调整用到了底稿里没有的科目（新科目 / 自定义明细 / 其他流动资产等）：
+		 * 自动补一行基数 0 的「新增」科目，保证金额不会被默默丢弃。*/
+		function ensureAcc(ln, no, title) {
+			if (ln.key && keyMap[ln.key]) return ln.key
+			var code = txt(ln.code)
+			if (code && byCode[code]) return byCode[code].key
+			var name = txt(ln.name) || code
+			var vcode = code || name
+			if (!vcode) return null
+			var cat = autoCategory(vcode, name)
+			var parent = null
+			for (var pc in byCode) {
+				if (!pc || pc === vcode || !/\d/.test(pc)) continue
+				if (vcode.indexOf(pc) === 0 && pc.length < vcode.length) {
+					if (!parent || pc.length > parent.code.length) parent = byCode[pc]
+				}
+			}
+			var nat = naturalDir(cat === CAT.NONE ? CAT.ASSET : cat)
+			var va = {
+				key: "v" + virtuals.length,
+				code: vcode,
+				name: name,
+				openDir: nat,
+				openAmt: 0,
+				dr: 0,
+				cr: 0,
+				perDr: 0,
+				perCr: 0,
+				endDir: nat,
+				endAmt: 0,
+				cat: cat,
+				catAuto: cat,
+				basis: "zero",
+				isTotal: false,
+				contra: isContraName(name),
+				profitClose: isProfitClose(vcode, name),
+				hasChildren: false,
+				parentKey: null,
+				level: 1,
+				topKey: parent ? parent.topKey || parent.key : null,
+				virtual: true,
+				virtualParent: parent ? parent.code + " " + parent.name : "",
+				isZero: true,
+			}
+			if (!va.topKey) va.topKey = va.key
+			accounts.push(va)
+			virtuals.push(va)
+			keyMap[va.key] = va
+			byCode[vcode] = va
+			issues.push({
+				level: "warn",
+				tag: "新增科目",
+				text:
+					"调整 #" +
+					no +
+					"「" +
+					title +
+					"」用到的科目「" +
+					vcode +
+					" " +
+					name +
+					"」不在导入的底稿里，已按基数 0 新增一行（类别：" +
+					cat +
+					(parent ? "，并入「" + parent.code + " " + parent.name + "」净额" : "") +
+					"）",
+				key: va.key,
+			})
+			return va.key
+		}
 		adjustments.forEach(function (adj, idx) {
 			var no = idx + 1
 			var sumDr = 0,
@@ -391,16 +509,17 @@
 				var amt = num(ln.amount)
 				if (ln.dir === "贷") sumCr += amt
 				else sumDr += amt
-				if (!ln.key || !keyMap[ln.key]) {
+				var lk = ensureAcc(ln, no, adj.title || "未命名")
+				if (!lk || !keyMap[lk]) {
 					if (amt !== 0 || txt(ln.memo))
 						issues.push({ level: "error", tag: "未选科目", text: "调整 #" + no + "「" + (adj.title || "未命名") + "」有一行没有选定科目，金额 " + fmtAmt(amt) + " 将被丢弃", adjNo: no })
 					return
 				}
 				if (amt === 0) return
-				if (!byKey[ln.key]) byKey[ln.key] = { dr: 0, cr: 0, trace: [] }
-				if (ln.dir === "贷") byKey[ln.key].cr += amt
-				else byKey[ln.key].dr += amt
-				byKey[ln.key].trace.push({ no: no, li: li, title: adj.title || "未命名调整", dir: ln.dir === "贷" ? "贷" : "借", amount: amt, memo: ln.memo || "" })
+				if (!byKey[lk]) byKey[lk] = { dr: 0, cr: 0, trace: [] }
+				if (ln.dir === "贷") byKey[lk].cr += amt
+				else byKey[lk].dr += amt
+				byKey[lk].trace.push({ no: no, li: li, title: adj.title || "未命名调整", dir: ln.dir === "贷" ? "贷" : "借", amount: amt, memo: ln.memo || "" })
 			})
 			var diff = R2(sumDr - sumCr)
 			adjInfo.push({ no: no, id: adj.id, title: adj.title || "未命名调整", note: adj.note || "", sumDr: R2(sumDr), sumCr: R2(sumCr), diff: diff, balanced: Math.abs(diff) < 0.005, lineCount: lines.length })
@@ -416,7 +535,7 @@
 
 		// 2) 逐行计算
 		var lineRows = accounts.map(function (a) {
-			var b = baseOf(a, mode)
+			var b = baseOf(a, mode, rt)
 			var adj = byKey[a.key] || { dr: 0, cr: 0, trace: [] }
 			var useBase = !a.hasChildren && a.cat !== CAT.NONE
 			var baseAmt = useBase ? b.amt : 0
@@ -470,12 +589,12 @@
 			var childBase = 0
 			lineRows.forEach(function (o) {
 				if (o.acc.parentKey === r.key) {
-					var bb = baseOf(o.acc, mode)
+					var bb = baseOf(o.acc, mode, rt)
 					childBase += (bb.dir === "借" ? 1 : -1) * (o.acc.hasChildren ? 0 : bb.amt)
 					if (o.acc.hasChildren) {
 						lineRows.forEach(function (o2) {
 							if (o2.acc.parentKey === o.key && !o2.acc.hasChildren) {
-								var b2 = baseOf(o2.acc, mode)
+								var b2 = baseOf(o2.acc, mode, rt)
 								childBase += (b2.dir === "借" ? 1 : -1) * b2.amt
 							}
 						})
@@ -651,6 +770,10 @@
 			issues: issues,
 			import: imp,
 			mode: mode,
+			reportType: rt,
+			detail: rt === "annual",
+			virtuals: virtuals,
+			accounts: accounts,
 			pres: pres,
 			reclass: reclass,
 			netByParent: netByParent,

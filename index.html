@@ -133,6 +133,17 @@ footer{color:#8b98ad;font-size:12px;text-align:center;padding:20px 0 40px}
 .toast.bad{background:#a81c1c}
 .hide{display:none!important}
 @media(max-width:900px){.kpis{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.dash{position:static}nav.steps{display:none}}
+input.warn,select.warn{border-color:#e0a44a;background:#fffdf6}
+.paste{border:1px solid #dfe3ea;border-radius:10px;padding:12px;margin-bottom:14px;background:#fbfcfe}
+.paste .ph{display:flex;gap:10px;align-items:baseline;margin-bottom:8px;flex-wrap:wrap}
+.paste textarea{width:100%;font:12px/1.55 ui-monospace,Menlo,Consolas,monospace;padding:9px 10px;border:1px solid #dfe3ea;border-radius:8px;resize:vertical;background:#fff;box-sizing:border-box}
+#pastePrev{max-height:430px;overflow:auto;margin-top:10px}
+#pastePrev .adj{margin-bottom:8px}
+.pline{display:flex;gap:8px;align-items:baseline;padding:3px 2px;border-bottom:1px dashed #eef1f6;font-size:13px;flex-wrap:wrap}
+.pline .code{font:11px ui-monospace,Menlo,Consolas,monospace;color:#5b6472;background:#f2f4f8;border-radius:4px;padding:1px 5px}
+.pline .n{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
+.pline .mm{width:160px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pline.err{background:#fff6f6}
 </style>
 </head>
 <body>
@@ -162,16 +173,19 @@ footer{color:#8b98ad;font-size:12px;text-align:center;padding:20px 0 40px}
 <span class="pill" id="pAdj">0 条调整</span>
 <span class="pill" id="pIssue">无提醒</span>
 <span style="margin-left:auto"></span>
+<label class="small muted" for="selReport">报表类型</label>
+<select id="selReport" style="width:auto"><option value="month">月报</option><option value="quarter">季报（含半年报）</option><option value="annual">年报</option></select>
 <label class="small muted" for="selMode">取数口径</label>
-<select id="selMode" style="width:auto"><option value="quarter">季报：损益类取本期累计发生额</option><option value="strict">全部取期末余额</option></select>
+<select id="selMode" style="width:auto"><option value="quarter">跟随报表类型（推荐）</option><option value="strict">全部取期末余额</option></select>
 <label class="small muted" for="selPres">方向处理</label>
 <select id="selPres" style="width:auto"><option value="net">按一级科目净额定方向（推荐）</option><option value="gross">明细科目逐行重分类</option><option value="raw">严格按科目属性</option></select>
 </div>
+<div class="statusline"><span class="muted small" id="reportHint"></span></div>
 </div>
 
 <main>
 <section class="card" id="s1">
-<h2><span class="no">1</span>导入系统导出的科目余额表<span class="hint">支持 .xls / .xlsx / .csv / 系统导出的网页式 xls；文件不会上传，全程在本机浏览器内计算</span></h2>
+<h2><span class="no">1</span>导入系统导出的科目余额表<span class="hint">支持 .xls / .xlsx / .csv / 系统导出的网页式 xls；行数不固定也没关系，自动认表头和数据区，科目多几行少几行、本期不发生或余额为 0 都能读；文件不会上传，全程在本机浏览器内计算</span></h2>
 <div class="bd">
 <div class="drop" id="drop">
 <div class="t">拖入底稿文件，或点击下方按钮选择</div>
@@ -213,9 +227,22 @@ footer{color:#8b98ad;font-size:12px;text-align:center;padding:20px 0 40px}
 <section class="card" id="s3">
 <h2><span class="no">3</span>录入调整 / 补充分录<span class="hint">在途单据、未生成的列转与结转凭证、暂估合同成本、企业所得税……一条一条录，借贷必须相等</span></h2>
 <div class="bd">
+<div class="paste">
+<div class="ph"><b>批量粘贴录入</b><span class="muted small">直接把调整的科目和金额粘进来，<b>每条调整之间空一行</b>；摘要留空就行，导入时自动生成；借方写前面、贷方写后面，或直接写“借/贷”也行</span></div>
+<textarea id="pasteText" rows="7" placeholder="合同成本 14,464,422.35  补暂估&#10;应付账款 14,464,422.35&#10;&#10;应收账款-工程款-进度款 60,141,990.00  列批复工程量&#10;合同结算-价款结算 60,141,990.00"></textarea>
+<div class="exp" style="margin:8px 0 0">
+<button class="btn pri" id="btnPasteParse" type="button">解析预览</button>
+<button class="btn dark" id="btnPasteImport" type="button" disabled>导入为调整</button>
+<button class="btn" id="btnPasteSample" type="button">填入 25 条常用样例</button>
+<button class="btn gho" id="btnPasteClear" type="button">清空</button>
+<span class="muted small" id="pasteStat" style="margin-left:auto"></span>
+</div>
+<div id="pastePrev"></div>
+</div>
 <div class="exp" style="margin-bottom:12px">
 <button class="btn pri" id="btnAddAdj" type="button">+ 新增一条调整</button>
-<select id="selTpl" style="width:auto;max-width:300px"><option value="">从常用模板新增…</option></select>
+<select id="selTpl" style="width:auto;max-width:320px"><option value="">从常用模板新增…</option></select>
+<button class="btn" id="btnGenMemo" type="button">一键生成摘要</button>
 <span class="muted small" id="adjStat" style="margin-left:auto"></span>
 </div>
 <div id="adjList"></div>
@@ -259,10 +286,13 @@ footer{color:#8b98ad;font-size:12px;text-align:center;padding:20px 0 40px}
 </div>
 <div class="toast" id="toast"></div>
 <input type="file" id="fileJson" accept=".json" class="hide">
+<script src="coa-data.js"></script>
+<script src="lib-coa.js"></script>
 <script src="lib-read.js"></script>
 <script src="lib-core.js"></script>
 <script src="lib-write.js"></script>
 <script src="lib-demo.js"></script>
+<script src="lib-paste.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
