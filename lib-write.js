@@ -237,7 +237,7 @@
 		{ f: 5, fl: 5, b: 3, nf: 164 }, // 18 红金额
 		{ fl: 6, b: 1, wrap: 1 }, // 19 提醒(黄)
 		{ f: 7 }, // 20 小标题
-		{ f: 3 }, // 21 灏小字
+		{ f: 3 }, // 21 淡小字
 		{ f: 1, fl: 9, b: 4 }, // 22 合计文本
 		{ f: 1, fl: 9, b: 4, nf: 164 }, // 23 合计金额
 		{ f: 5, b: 1, nf: 164 }, // 24 红字金额
@@ -252,6 +252,12 @@
 		{ f: 1, b: 1, al: "center", fl: 2 }, // 33 居中加粗蓝底
 		{ f: 9, fl: 4, b: 3, nf: 164 }, // 34 绿底大数字
 		{ f: 9, fl: 5, b: 3, nf: 164 }, // 35 红底大数字
+		{ fl: 3, b: 1, nf: 164 }, // 36 调整后金额（浅蓝底）
+		{ f: 1, fl: 6, b: 1, nf: 164 }, // 37 调整后金额（有调整，黄底加粗）
+		{ fl: 3, b: 1, nf: 165 }, // 38 万元（浅蓝底）
+		{ f: 1, fl: 9, b: 1, nf: 165 }, // 39 万元（有调整，橙底）
+		{ fl: 9, b: 1, nf: 164 }, // 40 分录金额（橙底）
+		{ fl: 7, b: 1, wrap: 1, f: 8 }, // 41 调整明细（灰底小字）
 	]
 	var S = {
 		def: 0,
@@ -290,6 +296,12 @@
 		ctrHead: 33,
 		okBig: 34,
 		badBig: 35,
+		numBase: 36,
+		numHiB: 37,
+		intBase: 38,
+		intHi: 39,
+		numAdj: 40,
+		wrapHi: 41,
 	}
 	function fontXml(sz, bold, color) {
 		return "<font>" + (bold ? "<b/>" : "") + '<sz val="' + sz + '"/>' + (color ? '<color rgb="' + color + '"/>' : "") + '<name val="宋体"/><charset val="134"/></font>'
@@ -384,7 +396,8 @@
 		"<Application>季报底稿调整工具</Application></Properties>"
 
 	/* ---------- Sheet1：季报底稿 ---------- */
-	var COLS1 = [12, 20, 7, 16, 16, 16, 7, 16, 17, 9, 15, 6, 46, 40, 2.5, 26, 20, 8, 10, 18]
+	var RT_LABEL = { month: "月报", quarter: "季报", annual: "年报" }
+	var COLS1 = [12, 20, 7, 16, 16, 16, 7, 16, 17, 12, 19, 6, 46, 40, 2.5, 26, 20, 8, 10, 18]
 	function buildSheet1(model, calc, core) {
 		var CAT = core.CAT,
 			fmt = core.fmtAmt
@@ -509,13 +522,13 @@
 			})
 			var f = parts.concat(refs).join("").replace(/^\+/, "")
 			var hasAdj = refs.length > 0
-			if (f === "") c.push(N_(8, S.num, 0))
-			else c.push(F_(8, hasAdj ? S.numHi : S.num, f, r.adjusted))
-			c.push(F_(9, S.int, "ROUND(I" + rr + "/10000,0)", Math.round(r.adjusted / 10000)))
+			if (f === "") c.push(N_(8, S.numBase, 0))
+			else c.push(F_(8, hasAdj ? S.numHiB : S.numBase, f, r.adjusted))
+			c.push(F_(9, hasAdj ? S.intHi : S.intBase, "ROUND(I" + rr + "/10000,0)", Math.round(r.adjusted / 10000)))
 			var bc2 = baseCell(r, rr)
 			var kBase = a.hasChildren ? "H" + rr : bc2
 			var kVal = core.R2 ? core.R2(r.adjusted - (a.hasChildren ? a.endAmt : r.baseAmt)) : r.adjusted - (a.hasChildren ? a.endAmt : r.baseAmt)
-			c.push(F_(10, Math.abs(kVal) > 0.004 ? S.numHi : S.num, "I" + rr + "-" + kBase, kVal))
+			c.push(F_(10, Math.abs(kVal) > 0.004 ? S.numHiB : S.num, "I" + rr + "-" + kBase, kVal))
 			c.push(N_(11, r.trace.length ? S.ctrHi : S.ctrB, r.trace.length))
 			// M 列：逐笔调整明细
 			var det = r.trace.map(function (t) {
@@ -523,8 +536,10 @@
 				return "#" + t.no + " " + t.title + "｜" + t.dir + " " + fmt(t.amount) + (t.dir === r.baseDir ? "（同向，加）" : "（反向，减）") + (t.memo ? "｜" + t.memo : "") + (lr ? "｜→第" + lr + "行" : "")
 			})
 			if (a.hasChildren) det.unshift("本行 = 下级明细合计（自动汇总）")
-			c.push(S_(12, S.wrap, det.join("\n")))
-			var fl = r.flags || []
+			c.push(S_(12, det.length ? S.wrapHi : S.wrap, det.join("\n")))
+			var fl = (r.flags || []).slice()
+			if (a.virtual) fl.unshift("新增科目：导入的底稿里没有这一行，基数按 0 处理" + (a.virtualParent ? "，归属「" + a.virtualParent + "」" : ""))
+			else if (a.isZero && !a.hasChildren) fl.push("本期无发生、余额也为 0（保留列示）")
 			c.push(S_(13, fl.length ? S.warn : S.smallB, fl.join("\n")))
 			c.push(S_(17, S.ctrB, r.baseDir), S_(18, S.smallC, r.effCat || a.cat))
 			if (r.effCat === CAT.NONE) c.push(B_(19, S.num))
@@ -611,12 +626,17 @@
 			if (!L.ln) {
 				c.push(S_(1, S.text, "（无分录行）"), B_(2, S.text), B_(3, S.ctrB), B_(4, S.text), B_(5, S.num), B_(6, S.num), B_(7, S.smallC))
 			} else {
-				var a = accByKey[L.ln.key],
+				var lk = info.lineKeys && info.lineKeys[L.li] ? info.lineKeys[L.li] : L.ln.key
+				var a = accByKey[lk] || accByKey[L.ln.key],
 					dir = L.ln.dir === "贷" ? "贷" : "借",
 					amt = core.num(L.ln.amount)
-				c.push(S_(1, S.text, a ? a.code : "！未选科目"), S_(2, S.text, a ? a.name : "！该行不会进入合计"), S_(3, S.ctrB, dir), S_(4, S.text, L.ln.memo || ""))
-				c.push(dir === "借" ? N_(5, S.num, amt) : B_(5, S.num))
-				c.push(dir === "贷" ? N_(6, S.num, amt) : B_(6, S.num))
+				/* 底稿里没这个明细时，金额已并入上级行，把原写的明细名注出来 */
+				var srcNm = core.txt(L.ln.name) || core.txt(L.ln.code)
+				var merged = !!(a && srcNm && String(a.code) !== String(L.ln.code || "") )
+				var shownNm = a ? (merged ? a.name + "（并入：" + srcNm + "）" : a.name) : "！这行没选科目，金额未计入"
+				c.push(S_(1, S.text, a ? a.code : "！未选科目"), S_(2, S.text, shownNm), S_(3, S.ctrB, dir), S_(4, S.text, L.ln.memo || ""))
+				c.push(dir === "借" ? N_(5, S.numAdj, amt) : B_(5, S.num))
+				c.push(dir === "贷" ? N_(6, S.numAdj, amt) : B_(6, S.num))
 				c.push(S_(7, S.smallC, a && keyRow[a.key] ? "→ I" + keyRow[a.key] : "—"))
 			}
 			if (L.first) {
@@ -673,14 +693,14 @@
 				return
 			}
 			lines.forEach(function (ln, li) {
-				var a = accByKey[ln.key],
+				var a = accByKey[info.lineKeys && info.lineKeys[li] ? info.lineKeys[li] : ln.key] || accByKey[ln.key],
 					dir = ln.dir === "贷" ? "贷" : "借",
 					amt = core.num(ln.amount)
 				if (dir === "借") totDr += amt
 				else totCr += amt
 				var c = [li === 0 ? S_(0, S.ctrHead, "#" + no) : B_(0, S.text), li === 0 ? S_(1, S.text, adj.title || "未命名调整") : B_(1, S.text)]
-				c.push(S_(2, S.text, a ? a.code : "！未选科目"), S_(3, S.text, a ? a.name : "！金额会被丢弃"), S_(4, S.ctrB, dir))
-				c.push(dir === "借" ? N_(5, S.num, amt) : B_(5, S.num), dir === "贷" ? N_(6, S.num, amt) : B_(6, S.num))
+				c.push(S_(2, S.text, a ? a.code : "！未选科目"), S_(3, S.text, a ? (String(a.code) !== String(ln.code || "") && (core.txt(ln.name) || core.txt(ln.code)) ? a.name + "（并入：" + (core.txt(ln.name) || core.txt(ln.code)) + "）" : a.name) : "！这行没选科目，金额未计入"), S_(4, S.ctrB, dir))
+				c.push(dir === "借" ? N_(5, S.numAdj, amt) : B_(5, S.num), dir === "贷" ? N_(6, S.numAdj, amt) : B_(6, S.num))
 				c.push(S_(7, S.text, ln.memo || ""), S_(8, S.smallC, a ? "→ " + a.code : "—"))
 				if (li === 0) c.push(S_(9, info.balanced ? S.okLab : S.badLab, info.balanced ? "借=贷 ✓" : "差 " + fmt(info.diff || 0) + " ✗"), S_(10, S.smallB, adj.note || ""))
 				rows.push({ r: r, cells: c })
@@ -807,7 +827,9 @@
 			["易错点 2", "余额方向与常规相反", "工具不会把方向摆正，而是保持导出时的方向：本行为借方余额就「加借减贷」，为贷方余额就「加贷减借」，R 列会标出每行实际使用的计算方向，N 列会对方向反向的科目单独提醒。"],
 			["延伸检查", "方向翻转", "如果某行按本身方向计算后变成负数（比如贷方余额被冲到借方），N 列会提示「方向反转」，请确认是真实变向还是金额录反了。"],
 			["延伸检查", "父子科目重复", "汇总只取明细科目＋记在父级的直接调整，不会把父级和下级重复计入；父级余额与下级合计不一致时会在上方列出警告。"],
-			["延伸检查", "损益类取数", "季报口径下损益类取本期累计发生额，同时本年利润、利润分配只能取期初数，否则会把已结转的利润重复算一次。"],
+			["延伸检查", "损益类取数", "月报取本期发生额；季报取本年累计发生额；半年报与年报口径完全相同，同样取本年累计发生额并展开明细科目；三种口径下本年利潤、利潤分配都只取期初数，否则会把已结转的利潤重复算一次。"],
+			["延伸检查", "行数不固定", "导入时自动识别表头与数据区：科目多几行少几行、旧科目停用、本期不发生且余额为 0，都不影响计算；调整用到底稿上没有的科目时，自动新增一行（基数 0）并在 N 列标注；如果漏了整行，导入自校验会直接报「期末余额本身不平」。"],
+			["延伸检查", "报表上才有的四个科目", "其他流动资产（1990）、其他非流动资产（1991）、其他流动负债（2990）、其他非流动负债（2991）余额表上没有但报表需要填，已内置在科目选择里，可直接对它们做调整。"],
 		]
 		rows.push({ r: r, ht: 20, cells: [S_(0, S.head, "类别"), S_(1, S.head, "事项"), S_(2, S.head, "说明"), S_(3, S.head, "")] })
 		merges.push("C" + r + ":D" + r)
@@ -830,7 +852,8 @@
 		})
 		calc.adjTotalDr = core.R2(dr)
 		calc.adjTotalCr = core.R2(cr)
-		var names = ["季报底稿", "调整分录", "平衡校验", "校验提醒"]
+		var rtn = RT_LABEL[(model.options && model.options.reportType) || calc.reportType || "quarter"] || "季报"
+		var names = [rtn + "底稿", "调整分录", "平衡校验", "校验提醒"]
 		var s1 = buildSheet1(model, calc, core),
 			s2 = buildSheet2(model, calc, core),
 			s3 = buildSheet3(model, calc, core),
@@ -854,7 +877,8 @@
 		var m = model.meta || {},
 			p = (m.period || "").replace(/[^0-9]/g, "").slice(0, 6)
 		var e = (m.entity || "").replace(/[\\/:*?"<>|\s]/g, "").slice(0, 18)
-		return "季报底稿" + (p ? "_" + p : "") + (e ? "_" + e : "") + ".xlsx"
+		var lab = RT_LABEL[(model.options && model.options.reportType) || "quarter"] || "季报"
+		return lab + "底稿" + (p ? "_" + p : "") + (e ? "_" + e : "") + ".xlsx"
 	}
 
 	var API = { buildXlsx: buildXlsx, fileName: fileName, makeZip: makeZip, sheetXml: sheetXml, stylesXml: stylesXml, S: S }
